@@ -37,4 +37,5 @@ bigint-nv = { path = "../bigint-nv" }
 
 # SHA-256 for the digest and the mask, and the SHA-512 compression
 # function that `sha384.nv` runs under SHA-384's own initial value.
-crypto-nv = "^0.1"
+# TEMP path: flip to ^0.1.8 when crypto-nv 0.1.8 is published
+crypto-nv = { path = "../../novo/orbit/crypto-nv" }
