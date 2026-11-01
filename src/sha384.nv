@@ -1,0 +1,66 @@
+// sha384 — SHA-384 (FIPS 180-4 § 6.5), for the RSA checks that sign
+// with it.
+//
+// SHA-384 is SHA-512 with eight different initial words and the digest
+// cut to its first 48 bytes.  crypto-nv publishes the SHA-512
+// compression function and the padding helpers but no SHA-384, so this
+// module starts that compression from SHA-384's own words and finishes
+// the way `hashing.sha512_finish` does.  When crypto-nv carries SHA-384
+// this module goes and `rsa` calls it instead.
+
+use std.bytes
+use digest
+use sha512_core
+
+// The digest's width, in bytes.
+pub const SHA384_DIGEST_BYTES = 48
+
+// The message block's width, in bytes: SHA-512's.
+pub const SHA384_BLOCK_BYTES = 128
+
+// The state before anything is absorbed: the first 64 bits of the
+// fractional parts of the square roots of the ninth to sixteenth primes
+// (FIPS 180-4 § 5.3.4).  Words with the top bit set are written as
+// negative `Int` literals, the same bit pattern.
+fn initial() -> Sha512
+    Sha512 {
+        h0: -3766243637369397544,
+        h1: 0x629A292A367CD507,
+        h2: -7973340178411365097,
+        h3: 0x152FECD8F70E5939,
+        h4: 0x67332667FFC00B31,
+        h5: -8163818279084223215,
+        h6: -2662702644619276377,
+        h7: 0x47B5481DBEFA4FA4,
+        len: 0 }
+
+// The SHA-384 digest of `data`, 48 bytes.
+//
+// ```novo
+// use std.bytes
+// use sha384
+//
+// fn main() [io]
+//     println(bytes.to_hex(bytes.slice(sha384.sha384(bytes.from_str("abc")), 0, 8)))
+//     // cb00753f45a35e8b
+// ```
+pub fn sha384(data: Bytes) -> Bytes
+    let n = bytes.len(data)
+    let whole = n / SHA384_BLOCK_BYTES * SHA384_BLOCK_BYTES
+    let rem = n - whole
+    let bit_len = n * 8
+    var s = initial()
+    for i in 0..whole / SHA384_BLOCK_BYTES
+        s = sha512_core.compress(s, digest.block_be64(data, i * SHA384_BLOCK_BYTES))
+    let nb = digest.pad_blocks(rem, SHA384_BLOCK_BYTES, 16)
+    let plen = nb * SHA384_BLOCK_BYTES
+    for b in 0..nb
+        s = sha512_core.compress(s, digest.pad_block_be64(data, whole, rem, plen, bit_len, b))
+    var out = bytes.zeros(SHA384_DIGEST_BYTES)
+    out = bytes.set_u64_be(out, 0, s.h0)
+    out = bytes.set_u64_be(out, 8, s.h1)
+    out = bytes.set_u64_be(out, 16, s.h2)
+    out = bytes.set_u64_be(out, 24, s.h3)
+    out = bytes.set_u64_be(out, 32, s.h4)
+    out = bytes.set_u64_be(out, 40, s.h5)
+    out
