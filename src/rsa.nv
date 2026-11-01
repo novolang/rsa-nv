@@ -1,0 +1,297 @@
+// rsa — RSA signature verification, after RFC 8017.
+//
+// A public key is built once from the modulus and the exponent, the two
+// big-endian integers an X.509 certificate's SubjectPublicKeyInfo holds,
+// and it carries bigint-nv's Montgomery context for that modulus, so a
+// verification pays for the exponentiation and nothing else.  Two
+// signature schemes are checked, both with SHA-256 or SHA-384:
+//
+//   RSASSA-PKCS1-v1_5   RFC 8017 § 8.2.2 with the encoding of § 9.2.
+//                       The expected encoded message is built whole and
+//                       compared with the recovered one, so a signature
+//                       whose padding or DigestInfo is a variant of the
+//                       right one is refused, whatever a lenient parser
+//                       would make of it.
+//   RSASSA-PSS          RFC 8017 § 8.1.2 with the encoding of § 9.1.2,
+//                       the mask generation function MGF1 over the same
+//                       hash (RFC 8017 appendix B.2.1), and a salt
+//                       length the caller names.  TLS 1.3 names the hash
+//                       length.
+//
+// Every check answers a `Bool`.  A signature of the wrong length, a
+// signature not below the modulus, a padding that is not the expected
+// one and a digest of the wrong width are all `false`.  A key that
+// could not be built is a `RsaError` at the constructor instead.
+//
+// There is no signing.  A private key is a secret, the verification
+// side has none, and a signer would need constant-time exponentiation
+// and blinding that this package does not claim.
+
+use std.bytes
+use std.list
+use bignum
+use bigfmt
+use bigmod
+use digest
+use hashing
+use sha384
+
+// The smallest modulus accepted, in bits.  A 1024-bit modulus has been
+// factored in public work and no current server presents one.
+pub const MIN_MODULUS_BITS = 2048
+
+// The largest modulus accepted, in bits.  It bounds the work an
+// attacker's certificate can ask for.
+pub const MAX_MODULUS_BITS = 8192
+
+// The largest public exponent accepted, in bits.  65537 is 17 bits; a
+// longer exponent costs a verification one more squaring per bit.
+pub const MAX_EXPONENT_BITS = 32
+
+// The hash a signature was made with.
+pub enum RsaHash
+    Sha256
+    Sha384
+
+// Why a public key was refused.
+pub enum RsaError
+    // The modulus is below `MIN_MODULUS_BITS`; the field is its length.
+    ModulusTooShort(bits: Int)
+    // The modulus is above `MAX_MODULUS_BITS`; the field is its length.
+    ModulusTooLong(bits: Int)
+    // The modulus is even, so it cannot be a product of two odd primes.
+    ModulusEven
+    // The exponent is below 3, even, or longer than `MAX_EXPONENT_BITS`.
+    ExponentInvalid
+
+impl Error for RsaError
+    fn message(self) -> Str
+        match self
+            ModulusTooShort(bits) => "rsa: the modulus is ${bits} bits, below ${MIN_MODULUS_BITS}"
+            ModulusTooLong(bits)  => "rsa: the modulus is ${bits} bits, above ${MAX_MODULUS_BITS}"
+            ModulusEven           => "rsa: the modulus is even"
+            ExponentInvalid       => "rsa: the public exponent is not an odd number from 3 up to 32 bits"
+
+// A public key: the modulus, the exponent and what is derived from the
+// modulus once.  Build one with `public_key_from_bytes`.
+pub struct RsaPublicKey
+    // The modulus.
+    n: BigNat
+    // The public exponent.
+    e: BigNat
+    // The Montgomery context of `n`.
+    mont: BigMont
+    // The modulus length in bits.
+    bits: Int
+    // The modulus length in bytes, which is also the signature length.
+    len: Int
+
+// A public key from the modulus and the exponent, each an unsigned
+// big-endian integer.
+//
+// Leading zero bytes are ignored, so the content octets of a DER
+// INTEGER, with the zero that keeps it positive, are taken as they are.
+// The modulus must be odd and from `MIN_MODULUS_BITS` to
+// `MAX_MODULUS_BITS`; the exponent must be odd, at least 3, at most
+// `MAX_EXPONENT_BITS` long.
+//
+// ```novo
+// use std.bytes
+// use rsa
+//
+// fn main() [io]
+//     let n = bytes.from_byte_list([0, 0])
+//     match rsa.public_key_from_bytes(n, bytes.from_byte_list([1, 0, 1]))
+//         Ok(_)  => println("accepted")
+//         Err(e) => println(e.message())   // rsa: the modulus is 0 bits, below 2048
+// ```
+pub fn public_key_from_bytes(modulus: Bytes, exponent: Bytes) -> Result<RsaPublicKey, RsaError>
+    let n = bigfmt.nat_from_be_bytes(modulus)
+    let e = bigfmt.nat_from_be_bytes(exponent)
+    let nbits = bignum.bit_len(n)
+    if nbits < MIN_MODULUS_BITS
+        return Err(ModulusTooShort(nbits))
+    if nbits > MAX_MODULUS_BITS
+        return Err(ModulusTooLong(nbits))
+    if bignum.is_odd(e) == false or bignum.bit_len(e) > MAX_EXPONENT_BITS or bignum.nat_cmp(e, bignum.nat_from_limbs([3])) < 0
+        return Err(ExponentInvalid)
+    match bigmod.montgomery(n)
+        Err(_) => Err(ModulusEven)
+        Ok(m)  => Ok(RsaPublicKey { n: n, e: e, mont: m, bits: nbits, len: (nbits + 7) / 8 })
+
+// The modulus length in bits.
+pub fn modulus_bits(key: RsaPublicKey) -> Int
+    key.bits
+
+// The modulus length in bytes: the length every signature must have.
+pub fn modulus_bytes(key: RsaPublicKey) -> Int
+    key.len
+
+// The digest length of a hash, in bytes.
+pub fn digest_bytes(hash: RsaHash) -> Int
+    match hash
+        Sha256 => hashing.SHA256_DIGEST_BYTES
+        Sha384 => sha384.SHA384_DIGEST_BYTES
+
+// The digest of `data` under `hash`.
+pub fn digest_of(hash: RsaHash, data: Bytes) -> Bytes
+    match hash
+        Sha256 => hashing.sha256(data)
+        Sha384 => sha384.sha384(data)
+
+// The DigestInfo prefix of RFC 8017 § 9.2 note 1: the DER of the
+// AlgorithmIdentifier with its NULL parameters, up to the digest.
+fn digest_info_prefix(hash: RsaHash) -> Bytes
+    match hash
+        Sha256 => bytes.from_byte_list([0x30,
+            0x31,
+            0x30,
+            0x0d,
+            0x06,
+            0x09,
+            0x60,
+            0x86,
+            0x48,
+            0x01,
+            0x65,
+            0x03,
+            0x04,
+            0x02,
+            0x01,
+            0x05,
+            0x00,
+            0x04,
+            0x20])
+        Sha384 => bytes.from_byte_list([0x30,
+            0x41,
+            0x30,
+            0x0d,
+            0x06,
+            0x09,
+            0x60,
+            0x86,
+            0x48,
+            0x01,
+            0x65,
+            0x03,
+            0x04,
+            0x02,
+            0x02,
+            0x05,
+            0x00,
+            0x04,
+            0x30])
+
+// The signature raised to the public exponent, as `key.len` big-endian
+// bytes (RFC 8017 § 5.2.2 RSAVP1 and § 4.1 I2OSP), or `None` when the
+// signature has the wrong length or is not below the modulus.
+fn recover(key: RsaPublicKey, sig: Bytes) -> ?Bytes
+    if bytes.len(sig) != key.len
+        return None
+    let s = bigfmt.nat_from_be_bytes(sig)
+    if bignum.nat_cmp(s, key.n) >= 0
+        return None
+    match bigmod.mont_pow(key.mont, s, key.e)
+        Err(_) =>
+            // cov: skip — the signature is below the modulus and the context is the modulus's own, the two conditions that make this fail
+            None
+        Ok(m)  =>
+            let short = bigfmt.nat_to_be_bytes(m)
+            Some(bytes.zeros(key.len - bytes.len(short)) + short)
+
+// Whether `sig` is a valid RSASSA-PKCS1-v1_5 signature by `key` over a
+// message whose digest under `hash` is `digest`.
+//
+// A `hashed` value that is not the hash's width is `false`.
+pub fn verify_pkcs1_digest(key: RsaPublicKey, hash: RsaHash, hashed: Bytes, sig: Bytes) -> Bool
+    let info = digest_info_prefix(hash) + hashed
+    if bytes.len(hashed) != digest_bytes(hash)
+        return false
+    match recover(key, sig)
+        None     => false
+        Some(em) =>
+            let pad = key.len - bytes.len(info) - 3
+            let expected = bytes.from_byte_list([0x00, 0x01]) + bytes.fill(bytes.zeros(pad), 0, pad, 0xff) + bytes.zeros(1) + info
+            digest.ct_eq(em, expected)
+
+// Whether `sig` is a valid RSASSA-PKCS1-v1_5 signature by `key` over
+// `message`, hashed with `hash`.
+//
+// ```novo
+// use std.bytes
+// use rsa
+//
+// fn main() [io]
+//     println("${rsa.digest_bytes(rsa.RsaHash.Sha256)}")   // 32
+// ```
+pub fn verify_pkcs1(key: RsaPublicKey, hash: RsaHash, message: Bytes, sig: Bytes) -> Bool
+    verify_pkcs1_digest(key, hash, digest_of(hash, message), sig)
+
+// MGF1 (RFC 8017 appendix B.2.1): `len` bytes of mask from `seed`, one
+// hash of the seed and a four-byte counter at a time.
+fn mgf1(hash: RsaHash, seed: Bytes, len: Int) -> Bytes
+    let h = digest_bytes(hash)
+    var out = bytes.zeros(0)
+    var counter = 0
+    while bytes.len(out) < len
+        out = out + digest_of(hash, seed + bytes.set_u32_be(bytes.zeros(4), 0, counter))
+        counter = counter + 1
+    bytes.slice(out, 0, len)
+
+// Whether `sig` is a valid RSASSA-PSS signature by `key` over a message
+// whose digest under `hash` is `digest`, with a salt of `salt_len`
+// bytes (RFC 8017 § 8.1.2 and § 9.1.2).
+//
+// A `hashed` value that is not the hash's width, or a negative `salt_len`, is
+// `false`.
+pub fn verify_pss_digest(key: RsaPublicKey, hash: RsaHash, hashed: Bytes, sig: Bytes,
+                         salt_len: Int) -> Bool
+    let h = digest_bytes(hash)
+    // emBits is one short of the modulus; emLen is the bytes it fills.
+    let em_bits = key.bits - 1
+    let em_len = (em_bits + 7) / 8
+    if bytes.len(hashed) != h or salt_len < 0 or em_len < h + salt_len + 2
+        return false
+    match recover(key, sig)
+        None       => false
+        Some(full) =>
+            // When the modulus is a whole number of bytes plus one bit,
+            // emLen is one byte less than the signature, and the byte
+            // dropped in front must be zero.
+            let drop = key.len - em_len
+            let fl = bytes.to_byte_list(full)
+            var dropped_zero = true
+            for i in 0..drop
+                if fl[i] != 0
+                    dropped_zero = false
+            if dropped_zero == false or fl[key.len - 1] != 0xbc
+                return false
+            let em = bytes.slice(full, drop, key.len)
+            let db_len = em_len - h - 1
+            let masked = bytes.to_byte_list(bytes.slice(em, 0, db_len))
+            let hv = bytes.slice(em, db_len, db_len + h)
+            // The bits above emBits in the first byte are zero.
+            let keep = 255 >> (8 * em_len - em_bits)
+            if (masked[0] as Int & (255 - keep)) != 0
+                return false
+            let mask = bytes.to_byte_list(mgf1(hash, hv, db_len))
+            var db_list: [Int] = []
+            for i in 0..db_len
+                let x = masked[i] as Int ^ mask[i] as Int
+                db_list = list.push(db_list, (if i == 0 then x & keep else x))
+            let pad_len = db_len - salt_len - 1
+            var ok = true
+            for i in 0..pad_len
+                if db_list[i] != 0
+                    ok = false
+            if ok == false or db_list[pad_len] != 1
+                return false
+            let salt = bytes.slice(bytes.from_byte_list(db_list), pad_len + 1, db_len)
+            let m_prime = bytes.zeros(8) + hashed + salt
+            digest.ct_eq(digest_of(hash, m_prime), hv)
+
+// Whether `sig` is a valid RSASSA-PSS signature by `key` over `message`,
+// hashed with `hash`, with a salt of `salt_len` bytes.
+pub fn verify_pss(key: RsaPublicKey, hash: RsaHash, message: Bytes, sig: Bytes,
+                  salt_len: Int) -> Bool
+    verify_pss_digest(key, hash, digest_of(hash, message), sig, salt_len)
