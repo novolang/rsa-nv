@@ -1,0 +1,40 @@
+[package]
+name        = "rsa-nv"
+version     = "0.1.0"
+description = "RSA public-key signature verification (RFC 8017): RSASSA-PKCS1-v1_5 and RSASSA-PSS with SHA-256 and SHA-384, over bigint-nv's Montgomery arithmetic. A key is built once from the modulus and exponent bytes an X.509 certificate carries, and a verification answers true or false. No signing."
+license     = "Apache-2.0"
+
+# `experimental`: the checks are measured against Project Wycheproof's
+# RSA signature vectors and RFC 8017's definitions, and no program outside
+# this repository has used the package yet.
+stability   = "experimental"
+
+# `core`: every function is arithmetic over bytes the caller already
+# holds.  Nothing is read, no clock is consulted and no randomness is
+# drawn — a verification has no secret in it.  The package makes no
+# `@tier(embedded)` claim, because bigint-nv's numbers are limb lists
+# and a key and a signature are `Bytes`.
+layer       = "core"
+
+category    = "crypto"
+
+tags        = ["rsa", "pkcs1", "rsassa-pss", "signature", "verify", "rfc8017", "tls", "x509", "sha-256", "sha-384"]
+repository  = "https://github.com/novolang/rsa-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.22.0"
+
+[docs.pages]
+"README.md" = "Checking an RSA signature"
+
+[dependencies]
+# The modular exponentiation: one Montgomery context per modulus, built
+# when the key is, and a public-exponent power per signature.
+# DEVELOPMENT PATH: bigint-nv 0.1.0 is implemented in its satellite but
+# not yet on the registry (the newest published is the 0.0.3 interface).
+# Replace this line with `bigint-nv = "^0.1"` when it is published;
+# `novo pkg publish` refuses a path dependency.
+bigint-nv = { path = "../bigint-nv" }
+
+# SHA-256 for the digest and the mask, and the SHA-512 compression
+# function that `sha384.nv` runs under SHA-384's own initial value.
+crypto-nv = "^0.1"
