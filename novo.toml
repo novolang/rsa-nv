@@ -21,7 +21,7 @@ category    = "crypto"
 tags        = ["rsa", "pkcs1", "rsassa-pss", "signature", "verify", "rfc8017", "tls", "x509", "sha-256", "sha-384"]
 repository  = "https://github.com/novolang/rsa-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.22.0"
+novo        = ">= 0.23.0"
 
 [docs.pages]
 "README.md" = "Checking an RSA signature"
@@ -29,13 +29,8 @@ novo        = ">= 0.22.0"
 [dependencies]
 # The modular exponentiation: one Montgomery context per modulus, built
 # when the key is, and a public-exponent power per signature.
-# DEVELOPMENT PATH: bigint-nv 0.1.0 is implemented in its satellite but
-# not yet on the registry (the newest published is the 0.0.3 interface).
-# Replace this line with `bigint-nv = "^0.1"` when it is published;
-# `novo pkg publish` refuses a path dependency.
-bigint-nv = { path = "../bigint-nv" }
+bigint-nv = "^0.1.0"
 
 # SHA-256 for the digest and the mask, and the SHA-512 compression
 # function that `sha384.nv` runs under SHA-384's own initial value.
-# TEMP path: flip to ^0.1.8 when crypto-nv 0.1.8 is published
-crypto-nv = { path = "../../novo/orbit/crypto-nv" }
+crypto-nv = "^0.1.8"

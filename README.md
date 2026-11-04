@@ -121,7 +121,7 @@ crypto-nv carries SHA-256 and SHA-512 and no SHA-384. `src/sha384.nv`
 runs crypto-nv's SHA-512 compression from SHA-384's own initial words and
 keeps the first 48 bytes. It is public so that a package that needs
 SHA-384 before crypto-nv has it can use it. When crypto-nv publishes
-SHA-384, `rsa` will call that and this module will go.
+SHA-384, rsa-nv will call that and this module will go.
 
 ## Related packages
 

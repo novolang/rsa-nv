@@ -7,7 +7,7 @@ consumer deciding whether to upgrade can read.
 ## 0.1.0
 
 First release. `stability = "experimental"` and the toolchain floor is
-`novo >= 0.22.0`.
+`novo >= 0.23.0`.
 
 ### Added
 
@@ -27,7 +27,6 @@ First release. `stability = "experimental"` and the toolchain floor is
 
 ### Known
 
-- The dependency on bigint-nv is a development `path` entry: bigint-nv
-  0.1.0 is not on the registry yet. It becomes `bigint-nv = "^0.1"`
-  before this package publishes.
 - No signing.
+
+This release requires novo 0.23.0 or later.
